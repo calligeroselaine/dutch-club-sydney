@@ -2,8 +2,9 @@ import { sql } from '@vercel/postgres';
 
 let bootstrapped = false;
 
-// Creates the table (if missing) and seeds a few demo events (only if the table is brand new).
-// Runs once per warm serverless instance — safe to call on every request.
+// Creates the table (if missing), migrates in new columns (if missing), and
+// seeds a few demo events (only if the table is brand new). Safe to call on
+// every request — everything here uses IF NOT EXISTS.
 async function ensureSchema() {
   if (bootstrapped) return;
 
@@ -20,15 +21,19 @@ async function ensureSchema() {
     );
   `;
 
+  // Migrations for existing deployments — adds the new columns if they're not there yet.
+  await sql`ALTER TABLE events ADD COLUMN IF NOT EXISTS end_time TEXT;`;
+  await sql`ALTER TABLE events ADD COLUMN IF NOT EXISTS photo_url TEXT;`;
+
   const { rows } = await sql`SELECT COUNT(*)::int AS count FROM events;`;
   if (rows[0].count === 0) {
     await sql`
-      INSERT INTO events (title, date, time, location, description, members_only) VALUES
-      ('Thursday Trivia Night', CURRENT_DATE + INTERVAL '3 days', '19:00', 'The Borrel Lounge',
+      INSERT INTO events (title, date, time, end_time, location, description, members_only) VALUES
+      ('Thursday Trivia Night', CURRENT_DATE + INTERVAL '3 days', '19:00', '21:00', 'The Borrel Lounge',
         'Test your knowledge over Dutch snacks and a drink. All welcome.', false),
-      ('Friday Borrel Night', CURRENT_DATE + INTERVAL '6 days', '17:30', 'The Borrel Lounge',
+      ('Friday Borrel Night', CURRENT_DATE + INTERVAL '6 days', '17:30', '21:00', 'The Borrel Lounge',
         'Bitterballen, a cold Dutch beer, and good company to end the week. This is a sample event — try editing or deleting it from the Dashboard to see how it updates the site.', false),
-      ('Sinterklaas Arrival Party', CURRENT_DATE + INTERVAL '20 days', '14:00', 'Grand Clubhouse',
+      ('Sinterklaas Arrival Party', CURRENT_DATE + INTERVAL '20 days', '14:00', '16:00', 'Grand Clubhouse',
         'A magical afternoon welcoming Sint and his helpers, with traditional songs and pepernoten for the little ones.', false);
     `;
   }
@@ -42,9 +47,11 @@ function toClientShape(row) {
     title: row.title,
     date: row.date instanceof Date ? row.date.toISOString().slice(0, 10) : row.date,
     time: row.time || '',
+    endTime: row.end_time || '',
     location: row.location || '',
     description: row.description || '',
-    membersOnly: !!row.members_only
+    membersOnly: !!row.members_only,
+    photoUrl: row.photo_url || null
   };
 }
 
@@ -58,26 +65,26 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const { title, date, time, location, description, membersOnly } = req.body || {};
+      const { title, date, time, endTime, location, description, membersOnly, photoUrl } = req.body || {};
       if (!title || !date) {
         return res.status(400).json({ error: 'Title and date are required.' });
       }
       const { rows } = await sql`
-        INSERT INTO events (title, date, time, location, description, members_only)
-        VALUES (${title}, ${date}, ${time || null}, ${location || ''}, ${description || ''}, ${!!membersOnly})
+        INSERT INTO events (title, date, time, end_time, location, description, members_only, photo_url)
+        VALUES (${title}, ${date}, ${time || null}, ${endTime || null}, ${location || ''}, ${description || ''}, ${!!membersOnly}, ${photoUrl || null})
         RETURNING *;
       `;
       return res.status(201).json(toClientShape(rows[0]));
     }
 
     if (req.method === 'PUT') {
-      const { id, title, date, time, location, description, membersOnly } = req.body || {};
+      const { id, title, date, time, endTime, location, description, membersOnly, photoUrl } = req.body || {};
       if (!id) return res.status(400).json({ error: 'Missing event id.' });
       const { rows } = await sql`
         UPDATE events
-        SET title = ${title}, date = ${date}, time = ${time || null},
+        SET title = ${title}, date = ${date}, time = ${time || null}, end_time = ${endTime || null},
             location = ${location || ''}, description = ${description || ''},
-            members_only = ${!!membersOnly}
+            members_only = ${!!membersOnly}, photo_url = ${photoUrl || null}
         WHERE id = ${id}
         RETURNING *;
       `;
