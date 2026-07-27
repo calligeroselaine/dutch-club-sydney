@@ -103,6 +103,7 @@
   .ticket .notch.top{top:-8px;}
   .ticket .notch.bottom{bottom:-8px;}
   .ticket-body{flex:1; padding:20px 22px; display:flex; flex-direction:column; gap:6px; min-width:0;}
+  .ticket-photo{width:100%; height:120px; object-fit:cover; border-radius:10px; margin-bottom:4px; background:var(--cream-deep);}
   .ticket-body h3{font-size:19px; line-height:1.25;}
   .ticket-meta{display:flex; gap:10px; font:500 12.5px var(--font-body); color:var(--ink-soft); flex-wrap:wrap;}
   .ticket-desc{font:400 13.5px/1.55 var(--font-body); color:var(--ink-soft); margin-top:2px;}
@@ -175,6 +176,18 @@
   .form-row .field{flex:1;}
   .modal-actions{display:flex; justify-content:flex-end; gap:10px; margin-top:6px;}
 
+  /* Photo field */
+  .photo-field-label{display:block; font:600 12.5px var(--font-body); color:var(--ink-soft); margin-bottom:8px;}
+  .photo-current{display:flex; align-items:center; gap:10px; margin-bottom:12px; padding:8px; border:1px solid var(--line); border-radius:12px;}
+  .photo-current img{width:56px; height:56px; object-fit:cover; border-radius:8px; flex-shrink:0;}
+  .photo-current .photo-current-info{flex:1; font-size:12.5px; color:var(--ink-soft);}
+  .photo-current label{display:flex; align-items:center; gap:6px; font:500 12px var(--font-body); color:var(--ink-soft); cursor:pointer;}
+  .photo-file-input{display:block; width:100%; font-size:13.5px; padding:10px 0;}
+  #photoPreviewWrap{margin-top:10px;}
+  #photoPreviewWrap img.photo-preview{width:100%; max-height:160px; object-fit:cover; border-radius:10px; display:block;}
+  .photo-preview-label{display:block; font-size:12px; color:var(--ink-soft); margin-top:6px;}
+  .field-group{margin-bottom:16px;}
+
   /* Admin list */
   .admin-list{display:flex; flex-direction:column; gap:14px;}
 
@@ -206,28 +219,74 @@ const state = {
   mobileNavOpen: false
 };
 
-/* ---------- API layer (Vercel Postgres via /api/events) ---------- */
-const API = '/api/events';
+/* ---------- Events API (Vercel Postgres via /api/events) ---------- */
+const EVENTS_API = '/api/events';
 
 async function apiGetEvents(){
-  const res = await fetch(API);
+  const res = await fetch(EVENTS_API);
   if(!res.ok) throw new Error('Failed to load events');
   return await res.json();
 }
 async function apiCreateEvent(payload){
-  const res = await fetch(API, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  const res = await fetch(EVENTS_API, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
   if(!res.ok) throw new Error('Failed to create event');
   return await res.json();
 }
 async function apiUpdateEvent(id, payload){
-  const res = await fetch(API, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(Object.assign({ id: id }, payload)) });
+  const res = await fetch(EVENTS_API, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(Object.assign({ id: id }, payload)) });
   if(!res.ok) throw new Error('Failed to update event');
   return await res.json();
 }
 async function apiDeleteEvent(id){
-  const res = await fetch(API + '?id=' + encodeURIComponent(id), { method:'DELETE' });
+  const res = await fetch(EVENTS_API + '?id=' + encodeURIComponent(id), { method:'DELETE' });
   if(!res.ok) throw new Error('Failed to delete event');
   return await res.json();
+}
+
+/* ---------- Photo upload (Vercel Blob via /api/upload) ---------- */
+
+// Resizes/compresses an image file in the browser before it ever leaves the
+// device, so large phone photos don't blow past upload limits.
+function resizeImageFile(file, maxDim, quality){
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      let width = img.naturalWidth;
+      let height = img.naturalHeight;
+      if(width > height && width > maxDim){
+        height = Math.round(height * (maxDim / width));
+        width = maxDim;
+      }else if(height >= width && height > maxDim){
+        width = Math.round(width * (maxDim / height));
+        height = maxDim;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+      URL.revokeObjectURL(objectUrl);
+      canvas.toBlob((blob) => {
+        if(blob) resolve(blob); else reject(new Error('Could not process that image.'));
+      }, 'image/jpeg', quality || 0.85);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not read that photo — try a JPEG or PNG instead.'));
+    };
+    img.src = objectUrl;
+  });
+}
+async function apiUploadPhoto(blob){
+  const filename = 'event-' + Date.now() + '.jpg';
+  const res = await fetch('/api/upload?filename=' + encodeURIComponent(filename), {
+    method: 'POST',
+    body: blob
+  });
+  if(!res.ok) throw new Error('Photo upload failed');
+  const data = await res.json();
+  return data.url;
 }
 
 /* ---------- Helpers ---------- */
@@ -259,6 +318,11 @@ function formatTime(t){
   const h12 = ((hour + 11) % 12) + 1;
   return h12 + ':' + m + ' ' + ampm;
 }
+function formatTimeRange(evt){
+  if(evt.time && evt.endTime) return formatTime(evt.time) + ' – ' + formatTime(evt.endTime);
+  if(evt.time) return formatTime(evt.time);
+  return '';
+}
 
 /* ---------- Toast ---------- */
 function showToast(msg){
@@ -272,7 +336,7 @@ function showToast(msg){
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+  window.__toastTimer = setTimeout(() => t.classList.remove('show'), 3600);
 }
 
 /* ---------- Icon ---------- */
@@ -339,12 +403,14 @@ function loadingStateHTML(label){
 function ticketCardHTML(evt, opts){
   opts = opts || {};
   const parts = formatDateParts(evt.date);
+  const timeRange = formatTimeRange(evt);
   return '<article class="ticket '+(opts.isPast?'past':'')+'">'
     + '<div class="ticket-date"><span class="day">'+parts.day+'</span><span class="month">'+parts.month+'</span></div>'
     + '<span class="notch top"></span><span class="notch bottom"></span>'
     + '<div class="ticket-body">'
+    + (evt.photoUrl ? '<img class="ticket-photo" src="'+escapeHtml(evt.photoUrl)+'" alt="" loading="lazy">' : '')
     + '<h3>'+escapeHtml(evt.title)+'</h3>'
-    + '<div class="ticket-meta"><span>'+parts.weekday+(evt.time ? ' · '+formatTime(evt.time) : '')+'</span>'
+    + '<div class="ticket-meta"><span>'+parts.weekday+(timeRange ? ' · '+timeRange : '')+'</span>'
     + (evt.location ? '<span>· '+escapeHtml(evt.location)+'</span>' : '')+'</div>'
     + (evt.membersOnly ? '<span class="members-tag">Members only</span>' : '')
     + (evt.description ? '<p class="ticket-desc">'+escapeHtml(evt.description)+'</p>' : '')
@@ -465,7 +531,7 @@ function renderDashboard(){
     + '<button class="btn-ghost" onclick="handleLogout()">Log out</button></div>'
     + '</aside>'
     + '<main class="admin-main">'
-    + '<div class="admin-callout">'+tulipSVG('#2B3A4A',18)+'<span>Add or edit an event here and it updates the Home page and Events page automatically — nothing to copy anywhere else. This is now backed by a real Postgres database.</span></div>'
+    + '<div class="admin-callout">'+tulipSVG('#2B3A4A',18)+'<span>Add or edit an event here and it updates the Home page and Events page automatically — nothing to copy anywhere else.</span></div>'
     + '<div class="admin-header"><div><span class="eyebrow">Events</span><h1>Manage Events</h1><p>One list. Every change here is reflected across the whole site instantly.</p></div>'
     + '<button class="btn btn-primary" onclick="openEventForm()">+ New Event</button></div>'
     + list
@@ -476,21 +542,42 @@ function renderDashboard(){
 
 function eventFormModalHTML(){
   const editing = state.events.find(e => e.id === state.editingId);
+  const hasExistingPhoto = !!(editing && editing.photoUrl);
+
   return '<div class="modal-backdrop" onclick="if(event.target===this) closeEventForm()">'
     + '<form class="modal-card" onsubmit="handleSaveEvent(event)">'
     + '<h2>'+(editing ? 'Edit event' : 'New event')+'</h2>'
     + '<label class="field">Event name<input required name="title" value="'+(editing ? escapeHtml(editing.title) : '')+'" placeholder="e.g. Friday Borrel Night"></label>'
-    + '<div class="form-row">'
     + '<label class="field">Date<input required type="date" name="date" value="'+(editing ? editing.date : '')+'"></label>'
-    + '<label class="field">Time<input type="time" name="time" value="'+(editing ? (editing.time || '') : '')+'"></label>'
+    + '<div class="form-row">'
+    + '<label class="field">Start time<input type="time" name="time" value="'+(editing ? (editing.time || '') : '')+'"></label>'
+    + '<label class="field">End time<input type="time" name="endTime" value="'+(editing ? (editing.endTime || '') : '')+'"></label>'
     + '</div>'
     + '<label class="field">Location<input name="location" value="'+(editing ? escapeHtml(editing.location || '') : '')+'" placeholder="e.g. The Borrel Lounge"></label>'
     + '<label class="field">Description<textarea name="description" rows="3" placeholder="What should members expect?">'+(editing ? escapeHtml(editing.description || '') : '')+'</textarea></label>'
+    + '<div class="field-group">'
+    + '<span class="photo-field-label">Photo</span>'
+    + (hasExistingPhoto
+        ? '<div class="photo-current"><img src="'+escapeHtml(editing.photoUrl)+'" alt=""><div class="photo-current-info"><label><input type="checkbox" name="removePhoto" style="width:auto;"> Remove this photo</label></div></div>'
+        : '')
+    + '<input class="photo-file-input" type="file" name="photo" accept="image/jpeg,image/png,image/webp" onchange="handlePhotoSelected(event)">'
+    + '<div id="photoPreviewWrap"></div>'
+    + '</div>'
     + '<label class="field" style="display:flex; align-items:center; gap:8px; flex-direction:row;"><input type="checkbox" name="membersOnly" style="width:auto; margin:0;" '+(editing && editing.membersOnly ? 'checked' : '')+'> <span style="margin:0;">Members-only event</span></label>'
     + '<div class="modal-actions">'
     + '<button type="button" class="btn-ghost" onclick="closeEventForm()">Cancel</button>'
     + '<button type="submit" class="btn btn-primary" '+(state.saving ? 'disabled' : '')+'>'+(state.saving ? 'Saving…' : (editing ? 'Save changes' : 'Publish event'))+'</button>'
     + '</div></form></div>';
+}
+
+/* Live photo preview without triggering a full re-render (which would wipe the file input). */
+function handlePhotoSelected(e){
+  const file = e.target.files && e.target.files[0];
+  const wrap = document.getElementById('photoPreviewWrap');
+  if(!wrap) return;
+  if(!file){ wrap.innerHTML = ''; return; }
+  const url = URL.createObjectURL(file);
+  wrap.innerHTML = '<img src="'+url+'" alt="" class="photo-preview"><span class="photo-preview-label">New photo selected — it will be resized automatically when you save.</span>';
 }
 
 /* ---------- Navigation & actions ---------- */
@@ -550,22 +637,43 @@ function closeEventForm(){
 async function handleSaveEvent(e){
   e.preventDefault();
   if(state.saving) return;
+
   const fd = new FormData(e.target);
   const title = (fd.get('title') || '').toString().trim();
   const date = (fd.get('date') || '').toString();
   if(!title || !date) return;
+
+  const editing = state.events.find(ev => ev.id === state.editingId);
+  const wasEditing = !!editing;
+  const photoFile = fd.get('photo');
+  const removePhoto = fd.get('removePhoto') === 'on';
+
   const payload = {
     title: title,
     date: date,
     time: (fd.get('time') || '').toString(),
+    endTime: (fd.get('endTime') || '').toString(),
     location: (fd.get('location') || '').toString().trim(),
     description: (fd.get('description') || '').toString().trim(),
-    membersOnly: fd.get('membersOnly') === 'on'
+    membersOnly: fd.get('membersOnly') === 'on',
+    photoUrl: wasEditing ? (editing.photoUrl || null) : null
   };
-  const wasEditing = state.editingId !== null;
+  if(removePhoto) payload.photoUrl = null;
+
+  if(photoFile && photoFile.size > 20 * 1024 * 1024){
+    showToast("That photo is quite large — try a smaller one.");
+    return;
+  }
+
   state.saving = true;
   render();
+
   try{
+    if(photoFile && photoFile.size > 0){
+      const resized = await resizeImageFile(photoFile, 1600, 0.85);
+      payload.photoUrl = await apiUploadPhoto(resized);
+    }
+
     if(wasEditing){
       const updated = await apiUpdateEvent(state.editingId, payload);
       const idx = state.events.findIndex(ev => ev.id === state.editingId);
@@ -583,7 +691,7 @@ async function handleSaveEvent(e){
     console.error(err);
     state.saving = false;
     render();
-    showToast('Could not save — please try again.');
+    showToast(err && err.message ? err.message : 'Could not save — please try again.');
   }
 }
 async function deleteEvent(id){
